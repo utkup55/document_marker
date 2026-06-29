@@ -1,0 +1,11 @@
+## .NET Çıktıları
+bin/
+obj/
+
+## Bizim oluşturduğumuz önizleme önbelleği
+Thumbnails/
+
+## Visual Studio Özel Klasörleri
+.vs/
+*.user
+*.suo

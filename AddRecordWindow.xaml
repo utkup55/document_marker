@@ -1,0 +1,61 @@
+﻿<Window x:Class="DocumentMarker_B_.AddRecordWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Yeni Kayıt Ekle" Height="400" Width="450"
+        WindowStartupLocation="CenterScreen" ResizeMode="NoResize" Background="#11111B">
+    <Window.Resources>
+        <Style TargetType="TextBox">
+            <Setter Property="Background" Value="#1E1E2E"/>
+            <Setter Property="Foreground" Value="#CDD6F4"/>
+            <Setter Property="BorderBrush" Value="#313244"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Padding" Value="8,0"/>
+            <Style.Resources>
+                <Style TargetType="Border">
+                    <Setter Property="CornerRadius" Value="4"/>
+                </Style>
+            </Style.Resources>
+        </Style>
+        <Style TargetType="Button">
+            <Setter Property="Background" Value="#313244"/>
+            <Setter Property="Foreground" Value="#CDD6F4"/>
+            <Setter Property="BorderBrush" Value="#45475A"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Style.Resources>
+                <Style TargetType="Border">
+                    <Setter Property="CornerRadius" Value="4"/>
+                </Style>
+            </Style.Resources>
+        </Style>
+    </Window.Resources>
+    <Grid Margin="20">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <TextBlock Text="Dosya Seç" Grid.Row="0" FontWeight="Bold" Foreground="#BAC2DE" Margin="0,0,0,6"/>
+        <Button Content="Dosya Seç..." Grid.Row="1" Height="32" Click="SelectFile_Click"/>
+        <TextBlock x:Name="FilePathText" Grid.Row="2" Margin="0,6,0,12" Foreground="#A6ADC8" TextWrapping="Wrap" FontSize="11"/>
+
+        <TextBlock Text="Kayıt Adı" Grid.Row="3" FontWeight="Bold" Foreground="#BAC2DE" Margin="0,5,0,6"/>
+        <TextBox x:Name="NameBox" Grid.Row="4" Height="32"/>
+
+        <TextBlock Text="Sayfa / Slayt Numarası" Grid.Row="5" FontWeight="Bold" Foreground="#BAC2DE" Margin="0,12,0,6"/>
+        <TextBox x:Name="PageBox" Grid.Row="6" Height="32"/>
+
+        <Border x:Name="ErrorPanel" Grid.Row="7" Background="#2D1F2D" BorderBrush="#F38BA8" BorderThickness="1" CornerRadius="4" Padding="10" Margin="0,15,0,0" Visibility="Collapsed">
+            <TextBlock x:Name="ErrorText" Foreground="#F38BA8" FontSize="12" TextWrapping="Wrap" FontWeight="SemiBold"/>
+        </Border>
+
+        <Button Content="Kayıtları Oluştur ve Kaydet" Grid.Row="8" Height="38" VerticalAlignment="Bottom" Click="Save_Click" FontWeight="Bold" Background="#A6E3A1" Foreground="#11111B" BorderBrush="#A6E3A1"/>
+    </Grid>
+</Window>
