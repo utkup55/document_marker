@@ -9,6 +9,7 @@
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
     <Platforms>AnyCPU;x64</Platforms>
+    <ApplicationIcon>image.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
@@ -66,6 +67,10 @@
       <Isolated>false</Isolated>
       <EmbedInteropTypes>true</EmbedInteropTypes>
     </COMReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="image.ico" />
   </ItemGroup>
 
   <ItemGroup>

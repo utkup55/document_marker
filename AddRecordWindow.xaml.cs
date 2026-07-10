@@ -7,6 +7,7 @@ using PdfiumViewer;
 
 namespace DocumentMarker_B_
 {
+    // kayıt ekleme penceresinin temel işlevleri tanımlandı
     public partial class AddRecordWindow : Window
     {
         public DocumentRecord Result { get; private set; }
@@ -17,6 +18,7 @@ namespace DocumentMarker_B_
             InitializeComponent();
         }
 
+        // dışarıdan dosya yolu alındığında çalışacak başlangıç ayarlandı
         public AddRecordWindow(string initialPath) : this()
         {
             SetFile(initialPath);
@@ -30,11 +32,11 @@ namespace DocumentMarker_B_
             PageBox.Text = "1";
         }
 
+        // windows dosya seçici üzerinden filtreli döküman seçimi sağlandı
         private void SelectFile_Click(object sender, RoutedEventArgs e)
         {
             var dialog = new Microsoft.Win32.OpenFileDialog
             {
-                // .doc UZANTISI DA FİLTREYE EKLENDİ
                 Filter = "Dökümanlar (*.pdf;*.docx;*.doc;*.pptx)|*.pdf;*.docx;*.doc;*.pptx"
             };
 
@@ -42,6 +44,7 @@ namespace DocumentMarker_B_
                 SetFile(dialog.FileName);
         }
 
+        // girilen verilerin doğruluğu kontrol edilip yeni kayıt nesnesi oluşturuldu
         private void Save_Click(object sender, RoutedEventArgs e)
         {
             ErrorPanel.Visibility = Visibility.Collapsed;
@@ -59,7 +62,6 @@ namespace DocumentMarker_B_
             }
 
             string ext = Path.GetExtension(_selectedFilePath).ToLower();
-
             int maxPage = GetPageCount(_selectedFilePath, ext);
 
             if (maxPage > 0 && pageNum > maxPage)
@@ -88,6 +90,7 @@ namespace DocumentMarker_B_
             ErrorPanel.Visibility = Visibility.Visible;
         }
 
+        // dosya uzantısına göre sayfa hesaplama motorlarına yönlendirildi
         private int GetPageCount(string filePath, string ext)
         {
             try
@@ -96,7 +99,7 @@ namespace DocumentMarker_B_
                 {
                     case ".pdf": return GetPdfPageCount(filePath);
                     case ".docx":
-                    case ".doc": // .doc EKLENDİ
+                    case ".doc":
                         return GetDocxPageCount(filePath);
                     case ".pptx": return GetPptxSlideCount(filePath);
                     default: return 0;
@@ -105,6 +108,7 @@ namespace DocumentMarker_B_
             catch { return 0; }
         }
 
+        // pdf dosyalarının sayfa sayısı pdfium kütüphanesi ile hesaplandı
         private int GetPdfPageCount(string filePath)
         {
             try
@@ -117,6 +121,7 @@ namespace DocumentMarker_B_
             catch { return 0; }
         }
 
+        // word dosyaları arka planda görünmez olarak açılarak sayfa sayısı çekildi
         private int GetDocxPageCount(string filePath)
         {
             Microsoft.Office.Interop.Word.Application app = null;
@@ -149,6 +154,7 @@ namespace DocumentMarker_B_
             }
         }
 
+        // powerpoint dosyaları zip olarak okunup içindeki xml yapılarından hızla sayıldı
         private int GetPptxSlideCount(string filePath)
         {
             int count = 0;

@@ -7,7 +7,7 @@ using System.Windows;
 namespace DocumentMarker_B_
 
 {
-
+    // kayıt seçme penceresi tanımlandı
     public partial class SelectRecordWindow : Window
 
     {
@@ -16,6 +16,7 @@ namespace DocumentMarker_B_
 
         public DocumentRecord NewRecord { get; private set; }
 
+        // kullanılabilir kayıtlar arayüze aktarıldı
         public SelectRecordWindow(List<DocumentRecord> availableRecords)
 
         {
@@ -26,6 +27,7 @@ namespace DocumentMarker_B_
 
         }
 
+        // listeden var olan kaydın seçilmesi sağlandı
         private void SelectExisting_Click(object sender, RoutedEventArgs e)
 
         {
@@ -50,6 +52,7 @@ namespace DocumentMarker_B_
 
         }
 
+        // yeni kayıt ekleme penceresi çağrıldı
         private void CreateNew_Click(object sender, RoutedEventArgs e)
 
         {
@@ -73,4 +76,3 @@ namespace DocumentMarker_B_
     }
 
 }
-
