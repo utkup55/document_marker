@@ -1,20 +1,16 @@
-﻿using DocumentMarker_B_.Models;
+﻿using DocumentMarker_B_.Core;
+using DocumentMarker_B_.Models;
+using DocumentMarker_B_.Services;
+using Microsoft.Win32;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Runtime.InteropServices;
-using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Media;
-using System.Windows.Media.Imaging;
-using Word = Microsoft.Office.Interop.Word;
-using PowerPoint = Microsoft.Office.Interop.PowerPoint;
-using Microsoft.Office.Core;
-using PdfiumViewer;
+using System.Windows.Threading;
 
 namespace DocumentMarker_B_
 {
@@ -24,128 +20,112 @@ namespace DocumentMarker_B_
         private string _currentFolderId = null;
         private bool _isDarkTheme = true;
         private string _currentSort = "DateDesc";
-        private Word.Application _wordApp = null;
         private string _cacheDir;
+        private DispatcherTimer _statusTimer;
+        private bool _isLoaded = false;
+        private NativeMethods.POINT _dragStartPoint; // Native namespace'ten alındı
 
-        [DllImport("user32.dll")]
-        private static extern bool SetForegroundWindow(IntPtr hWnd);
-
-        [DllImport("user32.dll")]
-        private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-
-        // windows başlık çubuğu api tanımlamaları yapıldı
-        [DllImport("dwmapi.dll")]
-        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
-
-        // ana pencere başlatılıp veriler belleğe yüklendi
         public MainWindow()
         {
             InitializeComponent();
             _data = RecordStorage.Load();
-            RecordList.Tag = "List";
+
+            RecordList.Tag = "Grid";
+            ViewToggleBtn.Content = "𝄘";
+            ViewToggleBtn.ToolTip = "Liste Görünümüne Geç";
 
             _cacheDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Thumbnails");
             if (!Directory.Exists(_cacheDir)) Directory.CreateDirectory(_cacheDir);
 
-            BuildFolderTree();
+            LoadHafizaSettings();
+            BuildRootFolders();
+            RootFolderList.QueryContinueDrag += RootFolderList_QueryContinueDrag;
+
             this.Loaded += MainWindow_Loaded;
+
+            _statusTimer = new DispatcherTimer();
+            _statusTimer.Interval = TimeSpan.FromSeconds(2);
+            _statusTimer.Tick += (s, e) => UpdateFileStatuses();
+            _statusTimer.Start();
         }
 
-        // dışarıdan argüman olarak gönderilen dosyalar işlendi
-        private void MainWindow_Loaded(object sender, RoutedEventArgs e)
+        private void LoadHafizaSettings()
         {
-            ApplyDarkTitleBar();
-            RefreshExplorer();
+            _isDarkTheme = _data.IsDarkTheme;
+            _currentSort = _data.CurrentSort ?? "DateDesc";
 
-            string[] args = Environment.GetCommandLineArgs();
-            if (args.Length > 1)
+            CB_Preview.IsChecked = _data.ShowPreview;
+            CB_OriginalName.IsChecked = _data.ShowOriginalName;
+            CB_Path.IsChecked = _data.ShowPath;
+            CB_PageNo.IsChecked = _data.ShowPageNo;
+            CB_AddDate.IsChecked = _data.ShowAddDate;
+            CB_ModDate.IsChecked = _data.ShowModDate;
+
+            ThemeService.ApplyThemeColors(_isDarkTheme, this); // Servise paslandı
+        }
+
+        private void SaveHafizaSettings()
+        {
+            if (!_isLoaded) return;
+
+            _data.IsDarkTheme = _isDarkTheme;
+            _data.CurrentSort = _currentSort;
+            _data.ShowPreview = CB_Preview.IsChecked == true;
+            _data.ShowOriginalName = CB_OriginalName.IsChecked == true;
+            _data.ShowPath = CB_Path.IsChecked == true;
+            _data.ShowPageNo = CB_PageNo.IsChecked == true;
+            _data.ShowAddDate = CB_AddDate.IsChecked == true;
+            _data.ShowModDate = CB_ModDate.IsChecked == true;
+
+            RecordStorage.Save(_data);
+        }
+
+        private void UpdateFileStatuses()
+        {
+            if (_data?.AllRecords != null)
             {
-                string filePath = args[1];
-                if (File.Exists(filePath))
+                foreach (var r in _data.AllRecords)
                 {
-                    var win = new AddRecordWindow(filePath);
-                    if (win.ShowDialog() == true && win.Result != null)
+                    bool exists = File.Exists(r.FilePath);
+                    r.IsMissing = !exists;
+                    if (exists)
                     {
-                        win.Result.FolderId = _currentFolderId;
-                        win.Result.AddedDate = DateTime.Now;
-                        _data.AllRecords.Add(win.Result);
-                        RecordStorage.Save(_data);
-                        RefreshExplorer();
+                        try { r.IsModified = File.GetLastWriteTime(r.FilePath) > r.LastOpenedDate; }
+                        catch { r.IsModified = false; }
                     }
+                    else { r.IsModified = false; }
+                    r.UpdateStatus();
                 }
             }
         }
 
-        // başlık çubuğu rengi seçili temaya göre güncellendi
-        private void ApplyDarkTitleBar()
+        private void MainWindow_Loaded(object sender, RoutedEventArgs e)
         {
-            IntPtr hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
-            int isDark = _isDarkTheme ? 1 : 0;
-            DwmSetWindowAttribute(hwnd, 20, ref isDark, sizeof(int));
-            DwmSetWindowAttribute(hwnd, 19, ref isDark, sizeof(int));
-        }
+            _isLoaded = true;
+            ThemeService.ApplyDarkTitleBar(_isDarkTheme, this); // Servise paslandı
 
-        // özel tasarımlı silme onay penceresi oluşturuldu
-        private bool ShowDarkConfirmDialog(string title, string message)
-        {
-            Window dialog = new Window
+            string[] args = Environment.GetCommandLineArgs();
+            if (!string.IsNullOrEmpty(_data.LastFolderId)) _currentFolderId = _data.LastFolderId;
+
+            RefreshExplorer();
+
+            if (args.Length > 1 && !args.Contains("--startup"))
             {
-                Title = title,
-                Width = 400,
-                Height = 200,
-                WindowStartupLocation = WindowStartupLocation.CenterOwner,
-                Owner = this,
-                WindowStyle = WindowStyle.ToolWindow,
-                ResizeMode = ResizeMode.NoResize,
-                Background = Application.Current.Resources["PanelBgBrush"] as Brush,
-                Foreground = Application.Current.Resources["TextBrush"] as Brush
-            };
-
-            StackPanel sp = new StackPanel { Margin = new Thickness(20), VerticalAlignment = VerticalAlignment.Center };
-            sp.Children.Add(new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, FontSize = 14, Margin = new Thickness(0, 0, 0, 20) });
-
-            StackPanel btnPanel = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-
-            Button btnYes = new Button { Content = "Evet, Sil", Width = 90, Height = 35, Margin = new Thickness(0, 0, 10, 0), Background = Application.Current.Resources["DangerBrush"] as Brush, Foreground = Brushes.Black, FontWeight = FontWeights.Bold };
-            btnYes.Click += (s, e) => { dialog.DialogResult = true; dialog.Close(); };
-
-            Button btnNo = new Button { Content = "İptal", Width = 90, Height = 35, Background = Application.Current.Resources["CardBgBrush"] as Brush, Foreground = Application.Current.Resources["TextBrush"] as Brush };
-            btnNo.Click += (s, e) => { dialog.DialogResult = false; dialog.Close(); };
-
-            btnPanel.Children.Add(btnYes);
-            btnPanel.Children.Add(btnNo);
-            sp.Children.Add(btnPanel);
-            dialog.Content = sp;
-
-            ApplyDarkTitleBarToDialog(dialog);
-            return dialog.ShowDialog() == true;
-        }
-
-        private void ApplyDarkTitleBarToDialog(Window win)
-        {
-            win.SourceInitialized += (s, e) => {
-                IntPtr hwnd = new System.Windows.Interop.WindowInteropHelper(win).Handle;
-                int isDark = _isDarkTheme ? 1 : 0;
-                DwmSetWindowAttribute(hwnd, 20, ref isDark, sizeof(int));
-                DwmSetWindowAttribute(hwnd, 19, ref isDark, sizeof(int));
-            };
-        }
-
-        // klasör hiyerarşisi oluşturulup arayüze bağlandı
-        private void BuildFolderTree()
-        {
-            var folderMap = new Dictionary<string, FolderModel>();
-            var rootFolders = new List<FolderModel>();
-
-            foreach (var f in _data.Folders) { f.SubFolders = new List<FolderModel>(); folderMap[f.Id] = f; }
-
-            foreach (var f in _data.Folders)
-            {
-                if (string.IsNullOrEmpty(f.ParentFolderId)) rootFolders.Add(f);
-                else if (folderMap.ContainsKey(f.ParentFolderId)) folderMap[f.ParentFolderId].SubFolders.Add(f);
+                string filePath = args.Last();
+                if (File.Exists(filePath))
+                {
+                    var win = new AddRecordWindow(_currentFolderId) { Owner = this };
+                    if (win.ShowDialog() == true && win.Result != null) ProcessNewRecordWindowResult(win.Result);
+                }
             }
-            FolderTreeView.ItemsSource = null;
-            FolderTreeView.ItemsSource = rootFolders;
+        }
+
+        private void BuildRootFolders()
+        {
+            var rootFolders = _data.Folders.Where(f => f.ParentFolderId == null).OrderByDescending(f => f.IsPinned).ToList();
+            RootFolderList.ItemsSource = null;
+            RootFolderList.ItemsSource = rootFolders;
+            if (_currentFolderId != null && rootFolders.Any(f => f.Id == _currentFolderId)) RootFolderList.SelectedValue = _currentFolderId;
         }
 
         private HashSet<string> GetAllDescendantFolderIds(string folderId)
@@ -159,402 +139,491 @@ namespace DocumentMarker_B_
             {
                 string current = queue.Dequeue();
                 result.Add(current);
-                foreach (var child in _data.Folders.Where(f => f.ParentFolderId == current))
-                    queue.Enqueue(child.Id);
+                foreach (var child in _data.Folders.Where(f => f.ParentFolderId == current)) queue.Enqueue(child.Id);
             }
             return result;
         }
 
-        // kayıt listesi filtrelenip arayüz güncellendi
         private void RefreshExplorer()
         {
-            List<DocumentRecord> records;
+            UpdateFileStatuses();
+            _data.LastFolderId = _currentFolderId;
+            List<object> items = new List<object>();
 
             if (_currentFolderId == null)
             {
-                CurrentPathText.Text = "Ana Dizin (Tüm Kayıtlar)";
+                CurrentPathText.Text = "";
                 BackBtn.Visibility = Visibility.Collapsed;
-                DeleteFolderBtn.Visibility = Visibility.Collapsed;
-                records = _data.AllRecords.ToList();
+                RecordList.Visibility = Visibility.Collapsed;
+                EmptyStatePanel.Visibility = Visibility.Visible;
+                BottomAddRecordBtn.Visibility = Visibility.Collapsed;
+                SearchBox.IsEnabled = false;
+                SortBtn.IsEnabled = false;
             }
             else
             {
                 var currentFolder = _data.Folders.Find(x => x.Id == _currentFolderId);
                 CurrentPathText.Text = currentFolder != null ? currentFolder.Name : "Bilinmeyen Klasör";
-                BackBtn.Visibility = Visibility.Visible;
-                DeleteFolderBtn.Visibility = Visibility.Visible;
+                BackBtn.Visibility = (currentFolder != null && currentFolder.ParentFolderId != null) ? Visibility.Visible : Visibility.Collapsed;
+                RecordList.Visibility = Visibility.Visible;
+                EmptyStatePanel.Visibility = Visibility.Collapsed;
+                BottomAddRecordBtn.Visibility = Visibility.Visible;
+                SearchBox.IsEnabled = true;
+                SortBtn.IsEnabled = true;
 
-                var allIds = GetAllDescendantFolderIds(_currentFolderId);
-                records = _data.AllRecords.Where(x => x.FolderId != null && allIds.Contains(x.FolderId)).ToList();
+                var subFolders = _data.Folders.Where(x => x.ParentFolderId == _currentFolderId).OrderBy(x => x.Name).ToList();
+                var records = _data.AllRecords.Where(x => x.FolderId == _currentFolderId).ToList();
+
+                if (SearchBox != null && !string.IsNullOrWhiteSpace(SearchBox.Text))
+                {
+                    string query = SearchBox.Text.ToLower();
+                    subFolders = subFolders.Where(f => f.Name.ToLower().Contains(query)).ToList();
+                    records = records.Where(r => r.Name.ToLower().Contains(query)).ToList();
+                }
+
+                records = _currentSort switch
+                {
+                    "DateDesc" => records.OrderByDescending(r => r.AddedDate).ToList(),
+                    "DateAsc" => records.OrderBy(r => r.AddedDate).ToList(),
+                    "NameAsc" => records.OrderBy(r => r.Name).ToList(),
+                    "NameDesc" => records.OrderByDescending(r => r.Name).ToList(),
+                    "ModDesc" => records.OrderByDescending(r => File.Exists(r.FilePath) ? File.GetLastWriteTime(r.FilePath) : r.AddedDate).ToList(),
+                    "ModAsc" => records.OrderBy(r => File.Exists(r.FilePath) ? File.GetLastWriteTime(r.FilePath) : r.AddedDate).ToList(),
+                    _ => records.OrderByDescending(r => r.AddedDate).ToList()
+                };
+
+                items.AddRange(subFolders);
+                items.AddRange(records);
             }
-
-            if (SearchBox != null && !string.IsNullOrWhiteSpace(SearchBox.Text))
-            {
-                string query = SearchBox.Text.ToLower();
-                records = records.Where(r => r.Name.ToLower().Contains(query)).ToList();
-            }
-
-            records = _currentSort switch
-            {
-                "DateDesc" => records.OrderByDescending(r => r.AddedDate).ToList(),
-                "DateAsc" => records.OrderBy(r => r.AddedDate).ToList(),
-                "NameAsc" => records.OrderBy(r => r.Name).ToList(),
-                "NameDesc" => records.OrderByDescending(r => r.Name).ToList(),
-                _ => records.OrderByDescending(r => r.AddedDate).ToList()
-            };
 
             RecordList.ItemsSource = null;
-            RecordList.ItemsSource = records;
+            RecordList.ItemsSource = items;
 
-            if (PreviewToggle.IsChecked == true)
+            if (CB_Preview.IsChecked == true && items.Count > 0)
             {
-                _ = LoadThumbnailsAsync(records);
+                var recordsOnly = items.OfType<DocumentRecord>().ToList();
+                // İşlem artık arka plan servisinde çözülüyor
+                _ = ThumbnailService.LoadThumbnailsAsync(recordsOnly, true, _cacheDir);
             }
-
             RecordList.UpdateLayout();
         }
 
-        private void SearchBox_TextChanged(object sender, TextChangedEventArgs e) { RefreshExplorer(); }
-
-        private void PreviewToggle_Click(object sender, RoutedEventArgs e) { RefreshExplorer(); }
-
-        private async Task LoadThumbnailsAsync(List<DocumentRecord> records)
+        private void FolderScrollViewer_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
         {
-            foreach (var record in records)
+            var scrollViewer = (ScrollViewer)sender;
+            if (e.Delta > 0) scrollViewer.LineLeft(); else scrollViewer.LineRight();
+            e.Handled = true;
+        }
+
+        private void RootFolderList_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+        {
+            var pos = e.GetPosition(null);
+            _dragStartPoint = new NativeMethods.POINT { X = (int)pos.X, Y = (int)pos.Y };
+        }
+
+        private void RootFolderList_MouseMove(object sender, MouseEventArgs e)
+        {
+            if (e.LeftButton == MouseButtonState.Pressed)
             {
-                if (PreviewToggle.IsChecked != true) break;
-                if (record.Thumbnail != null) continue;
+                Point mousePos = e.GetPosition(null);
+                double diffX = _dragStartPoint.X - mousePos.X;
+                double diffY = _dragStartPoint.Y - mousePos.Y;
 
-                string thumbPath = Path.Combine(_cacheDir, $"{record.Id}_{record.PageNumber}.jpg");
-
-                if (!File.Exists(thumbPath) && File.Exists(record.FilePath))
-                    await GenerateThumbnailAsync(record, thumbPath);
-
-                if (File.Exists(thumbPath))
+                if (Math.Abs(diffX) > SystemParameters.MinimumHorizontalDragDistance || Math.Abs(diffY) > SystemParameters.MinimumVerticalDragDistance)
                 {
-                    Application.Current.Dispatcher.Invoke(() =>
+                    ListBoxItem listBoxItem = FindAncestor<ListBoxItem>((DependencyObject)e.OriginalSource);
+                    if (listBoxItem != null && listBoxItem.DataContext is FolderModel folder)
                     {
-                        var bitmap = new BitmapImage();
-                        bitmap.BeginInit();
-                        bitmap.CacheOption = BitmapCacheOption.OnLoad;
-                        bitmap.UriSource = new Uri(thumbPath);
-                        bitmap.EndInit();
-                        bitmap.Freeze();
-                        record.Thumbnail = bitmap;
-                    });
+                        DragPopupText.Text = folder.Name;
+                        DragPopup.IsOpen = true;
+                        DragDrop.DoDragDrop(listBoxItem, folder, DragDropEffects.Move);
+                        DragPopup.IsOpen = false;
+                    }
                 }
             }
         }
 
-        // pdf ve powerpoint dosyalarından asenkron olarak önizleme resimleri üretildi
-        private async Task GenerateThumbnailAsync(DocumentRecord record, string outPath)
+        private void RootFolderList_QueryContinueDrag(object sender, QueryContinueDragEventArgs e)
         {
-            string ext = Path.GetExtension(record.FilePath).ToLower();
-
-            await Task.Run(() =>
+            if (DragPopup.IsOpen)
             {
-                try
-                {
-                    if (ext == ".pdf")
-                    {
-                        using (var pdfDoc = PdfDocument.Load(record.FilePath))
-                        {
-                            if (record.PageNumber <= pdfDoc.PageCount)
-                            {
-                                using (var image = pdfDoc.Render(record.PageNumber - 1, 300, 420, 300, 300, PdfRenderFlags.CorrectFromDpi))
-                                {
-                                    image.Save(outPath, System.Drawing.Imaging.ImageFormat.Jpeg);
-                                }
-                            }
-                        }
-                    }
-                    else if (ext == ".pptx" || ext == ".ppt")
-                    {
-                        var pptApp = new PowerPoint.Application();
-                        var pres = pptApp.Presentations.Open(record.FilePath, MsoTriState.msoTrue, MsoTriState.msoFalse, MsoTriState.msoFalse);
-                        if (record.PageNumber <= pres.Slides.Count)
-                        {
-                            pres.Slides[record.PageNumber].Export(outPath, "JPG", 300, 220);
-                        }
-                        pres.Close();
-                        pptApp.Quit();
-
-                        System.Runtime.InteropServices.Marshal.ReleaseComObject(pres);
-                        System.Runtime.InteropServices.Marshal.ReleaseComObject(pptApp);
-                    }
-                }
-                catch { }
-            });
+                NativeMethods.GetCursorPos(out NativeMethods.POINT p);
+                DragPopup.HorizontalOffset = p.X + 15;
+                DragPopup.VerticalOffset = p.Y + 15;
+            }
         }
 
-        private void SortBtn_Click(object sender, RoutedEventArgs e) { if (SortBtn.ContextMenu != null) SortBtn.ContextMenu.IsOpen = true; }
-        private void Sort_DateDesc_Click(object sender, RoutedEventArgs e) { _currentSort = "DateDesc"; RefreshExplorer(); }
-        private void Sort_DateAsc_Click(object sender, RoutedEventArgs e) { _currentSort = "DateAsc"; RefreshExplorer(); }
-        private void Sort_NameAsc_Click(object sender, RoutedEventArgs e) { _currentSort = "NameAsc"; RefreshExplorer(); }
-        private void Sort_NameDesc_Click(object sender, RoutedEventArgs e) { _currentSort = "NameDesc"; RefreshExplorer(); }
-
-        private void FolderTreeView_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
+        private void RootFolderList_DragOver(object sender, DragEventArgs e)
         {
-            var selected = FolderTreeView.SelectedItem as FolderModel;
-            if (selected != null) { _currentFolderId = selected.Id; RefreshExplorer(); }
+            if (!e.Data.GetDataPresent(typeof(FolderModel)) && !e.Data.GetDataPresent(DataFormats.FileDrop))
+            {
+                e.Effects = DragDropEffects.None;
+                e.Handled = true;
+            }
+        }
+
+        private void RootFolderList_Drop(object sender, DragEventArgs e)
+        {
+            if (e.Data.GetDataPresent(typeof(FolderModel)))
+            {
+                FolderModel source = (FolderModel)e.Data.GetData(typeof(FolderModel));
+                var targetItem = FindAncestor<ListBoxItem>((DependencyObject)e.OriginalSource);
+                if (targetItem?.DataContext is FolderModel target && source.Id != target.Id)
+                {
+                    if (source.ParentFolderId == null && target.ParentFolderId == null)
+                    {
+                        int sourceIndex = _data.Folders.IndexOf(source);
+                        int targetIndex = _data.Folders.IndexOf(target);
+                        if (sourceIndex >= 0 && targetIndex >= 0)
+                        {
+                            _data.Folders.RemoveAt(sourceIndex);
+                            _data.Folders.Insert(targetIndex, source);
+                            RecordStorage.Save(_data);
+                            BuildRootFolders();
+                        }
+                    }
+                }
+                e.Handled = true;
+            }
+            else if (e.Data.GetDataPresent(DataFormats.FileDrop))
+            {
+                string[] paths = (string[])e.Data.GetData(DataFormats.FileDrop);
+                bool changed = false;
+                foreach (string path in paths)
+                {
+                    if (Directory.Exists(path)) { ProcessDroppedDirectory(path, null); changed = true; }
+                }
+                if (changed) { RecordStorage.Save(_data); BuildRootFolders(); RefreshExplorer(); }
+                e.Handled = true;
+            }
+        }
+
+        private void RecordList_Drop(object sender, DragEventArgs e)
+        {
+            if (_currentFolderId == null) return;
+
+            if (e.Data.GetDataPresent(DataFormats.FileDrop))
+            {
+                string[] paths = (string[])e.Data.GetData(DataFormats.FileDrop);
+                bool changed = false;
+                string[] allowedExtensions = { ".pdf", ".docx", ".doc", ".pptx", ".ppt", ".txt", ".jpg", ".png", ".lnk" };
+
+                foreach (string path in paths)
+                {
+                    if (Directory.Exists(path)) { ProcessDroppedDirectory(path, _currentFolderId); changed = true; }
+                    else if (File.Exists(path))
+                    {
+                        string ext = Path.GetExtension(path).ToLower();
+                        if (Array.Exists(allowedExtensions, x => x == ext) && !Path.GetFileName(path).StartsWith("~$"))
+                        {
+                            string baseName = Path.GetFileNameWithoutExtension(path);
+                            string finalName = GetUniqueRecordName(baseName, _currentFolderId);
+                            _data.AllRecords.Add(new DocumentRecord { Name = finalName, FilePath = path, PageNumber = 1, FolderId = _currentFolderId, AddedDate = DateTime.Now });
+                            changed = true;
+                        }
+                    }
+                }
+                if (changed) { RecordStorage.Save(_data); RefreshExplorer(); }
+                e.Handled = true;
+            }
+        }
+
+        private string GetUniqueRecordName(string baseName, string folderId)
+        {
+            string newName = baseName;
+            int counter = 1;
+            while (_data.AllRecords.Any(r => r.FolderId == folderId && r.Name.Equals(newName, StringComparison.OrdinalIgnoreCase)))
+            {
+                newName = $"{baseName} ({counter})";
+                counter++;
+            }
+            return newName;
+        }
+
+        private void ProcessDroppedDirectory(string sourcePath, string parentId)
+        {
+            var newFolder = new FolderModel { Name = Path.GetFileName(sourcePath), ParentFolderId = parentId };
+            _data.Folders.Add(newFolder);
+            foreach (string dir in Directory.GetDirectories(sourcePath)) ProcessDroppedDirectory(dir, newFolder.Id);
+
+            string[] allowedExtensions = { ".pdf", ".docx", ".doc", ".pptx", ".ppt", ".txt", ".jpg", ".png", ".lnk" };
+            foreach (string file in Directory.GetFiles(sourcePath))
+            {
+                string ext = Path.GetExtension(file).ToLower();
+                if (Array.Exists(allowedExtensions, x => x == ext) && !Path.GetFileName(file).StartsWith("~$"))
+                {
+                    string baseName = Path.GetFileNameWithoutExtension(file);
+                    _data.AllRecords.Add(new DocumentRecord { Name = baseName, FilePath = file, PageNumber = 1, FolderId = newFolder.Id, AddedDate = DateTime.Now });
+                }
+            }
+        }
+
+        private static T FindAncestor<T>(DependencyObject current) where T : DependencyObject
+        {
+            if (current == null) return null;
+            do
+            {
+                if (current is T ancestor) return ancestor;
+                current = System.Windows.Media.VisualTreeHelper.GetParent(current);
+            } while (current != null);
+            return null;
+        }
+
+        private bool ShowDarkConfirmDialog(string title, string message)
+        {
+            Window dialog = new Window
+            {
+                Title = title,
+                Width = 400,
+                Height = 200,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                Owner = this,
+                WindowStyle = WindowStyle.ToolWindow,
+                ResizeMode = ResizeMode.NoResize,
+                Background = Application.Current.Resources["PanelBgBrush"] as System.Windows.Media.Brush,
+                Foreground = Application.Current.Resources["TextBrush"] as System.Windows.Media.Brush
+            };
+
+            StackPanel sp = new StackPanel { Margin = new Thickness(20), VerticalAlignment = VerticalAlignment.Center };
+            sp.Children.Add(new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, FontSize = 14, Margin = new Thickness(0, 0, 0, 20) });
+            StackPanel btnPanel = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+
+            Button btnYes = new Button { Content = "Evet, Sil", Width = 90, Height = 35, Margin = new Thickness(0, 0, 10, 0), Style = (Style)FindResource("ModernButton"), Background = Application.Current.Resources["AccentBrush"] as System.Windows.Media.Brush, Foreground = System.Windows.Media.Brushes.Black };
+            btnYes.Click += (s, e) => { dialog.DialogResult = true; dialog.Close(); };
+
+            Button btnNo = new Button { Content = "İptal", Width = 90, Height = 35, Style = (Style)FindResource("ModernButton"), Background = Application.Current.Resources["CardBgBrush"] as System.Windows.Media.Brush, Foreground = Application.Current.Resources["TextBrush"] as System.Windows.Media.Brush };
+            btnNo.Click += (s, e) => { dialog.DialogResult = false; dialog.Close(); };
+
+            dialog.KeyDown += (s, ev) => {
+                if (ev.Key == Key.Escape) { dialog.DialogResult = false; dialog.Close(); }
+                if (ev.Key == Key.Back && !(Keyboard.FocusedElement is TextBox)) { dialog.DialogResult = false; dialog.Close(); }
+                if (ev.Key == Key.Enter) { dialog.DialogResult = true; dialog.Close(); }
+            };
+
+            btnPanel.Children.Add(btnYes); btnPanel.Children.Add(btnNo); sp.Children.Add(btnPanel); dialog.Content = sp;
+            ThemeService.ApplyDarkTitleBarToDialog(_isDarkTheme, dialog);
+            return dialog.ShowDialog() == true;
+        }
+
+        private void ShowDarkInfoDialog(string title, string message)
+        {
+            Window dialog = new Window
+            {
+                Title = title,
+                Width = 400,
+                Height = 200,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                Owner = this,
+                WindowStyle = WindowStyle.ToolWindow,
+                ResizeMode = ResizeMode.NoResize,
+                Background = Application.Current.Resources["PanelBgBrush"] as System.Windows.Media.Brush,
+                Foreground = Application.Current.Resources["TextBrush"] as System.Windows.Media.Brush
+            };
+
+            StackPanel sp = new StackPanel { Margin = new Thickness(20), VerticalAlignment = VerticalAlignment.Center };
+            sp.Children.Add(new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, FontSize = 14, Margin = new Thickness(0, 0, 0, 20) });
+
+            Button btnOk = new Button { Content = "Tamam", Width = 90, Height = 35, HorizontalAlignment = HorizontalAlignment.Right, Style = (Style)FindResource("ModernButton"), Background = Application.Current.Resources["AccentBrush"] as System.Windows.Media.Brush, Foreground = System.Windows.Media.Brushes.Black };
+            btnOk.Click += (s, e) => dialog.Close();
+
+            dialog.KeyDown += (s, ev) => {
+                if (ev.Key == Key.Escape || ev.Key == Key.Enter) dialog.Close();
+                if (ev.Key == Key.Back && !(Keyboard.FocusedElement is TextBox)) dialog.Close();
+            };
+
+            sp.Children.Add(btnOk); dialog.Content = sp;
+            ThemeService.ApplyDarkTitleBarToDialog(_isDarkTheme, dialog);
+            dialog.ShowDialog();
+        }
+
+        private void SearchBox_TextChanged(object sender, TextChangedEventArgs e) { SearchPlaceholder.Visibility = string.IsNullOrEmpty(SearchBox.Text) ? Visibility.Visible : Visibility.Hidden; RefreshExplorer(); }
+        private void SettingCheckbox_Changed(object sender, RoutedEventArgs e) { if (this.IsLoaded) { SaveHafizaSettings(); RefreshExplorer(); } }
+        private void SettingsBtn_Click(object sender, RoutedEventArgs e) { SettingsSidePanel.Visibility = SettingsSidePanel.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible; }
+        private void CloseSettings_Click(object sender, RoutedEventArgs e) { SettingsSidePanel.Visibility = Visibility.Collapsed; }
+        private void SortBtn_Click(object sender, RoutedEventArgs e) { if (SortBtn.ContextMenu != null) SortBtn.ContextMenu.IsOpen = true; }
+        private void Sort_DateDesc_Click(object sender, RoutedEventArgs e) { _currentSort = "DateDesc"; SaveHafizaSettings(); RefreshExplorer(); }
+        private void Sort_DateAsc_Click(object sender, RoutedEventArgs e) { _currentSort = "DateAsc"; SaveHafizaSettings(); RefreshExplorer(); }
+        private void Sort_NameAsc_Click(object sender, RoutedEventArgs e) { _currentSort = "NameAsc"; SaveHafizaSettings(); RefreshExplorer(); }
+        private void Sort_NameDesc_Click(object sender, RoutedEventArgs e) { _currentSort = "NameDesc"; SaveHafizaSettings(); RefreshExplorer(); }
+        private void Sort_ModDesc_Click(object sender, RoutedEventArgs e) { _currentSort = "ModDesc"; SaveHafizaSettings(); RefreshExplorer(); }
+        private void Sort_ModAsc_Click(object sender, RoutedEventArgs e) { _currentSort = "ModAsc"; SaveHafizaSettings(); RefreshExplorer(); }
+
+        private void RootFolderList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (RootFolderList.SelectedItem is FolderModel selected)
+            {
+                _currentFolderId = selected.Id; _data.LastFolderId = _currentFolderId; RecordStorage.Save(_data); RefreshExplorer();
+            }
+        }
+
+        private void AddFolder_Click(object sender, RoutedEventArgs e)
+        {
+            var inputWin = new NameInputDialog() { Owner = this };
+            if (inputWin.ShowDialog() == true && !string.IsNullOrWhiteSpace(inputWin.InputText))
+            {
+                string finalName = inputWin.InputText;
+                int counter = 1;
+                while (_data.Folders.Any(f => f.ParentFolderId == null && f.Name.Equals(finalName, StringComparison.OrdinalIgnoreCase))) { finalName = $"{inputWin.InputText} ({counter})"; counter++; }
+                if (finalName != inputWin.InputText) ShowDarkInfoDialog("Otomatik İsimlendirme", $"Aynı isimde ana klasör bulunduğu için '{finalName}' olarak oluşturuldu.");
+                var newFolder = new FolderModel { Name = finalName, ParentFolderId = null };
+                _data.Folders.Add(newFolder); RecordStorage.Save(_data); BuildRootFolders(); _currentFolderId = newFolder.Id; RefreshExplorer();
+            }
+        }
+
+        private void RootContextOpen_Click(object sender, RoutedEventArgs e)
+        {
+            if ((sender as FrameworkElement)?.DataContext is FolderModel folder) { _currentFolderId = folder.Id; RootFolderList.SelectedItem = null; _data.LastFolderId = _currentFolderId; RecordStorage.Save(_data); RefreshExplorer(); }
+        }
+
+        private void RootContextPin_Click(object sender, RoutedEventArgs e)
+        {
+            if ((sender as FrameworkElement)?.DataContext is FolderModel folder) { folder.IsPinned = !folder.IsPinned; RecordStorage.Save(_data); BuildRootFolders(); }
+        }
+
+        private void RootContextDelete_Click(object sender, RoutedEventArgs e)
+        {
+            if ((sender as FrameworkElement)?.DataContext is FolderModel folder)
+            {
+                if (ShowDarkConfirmDialog("Klasörü Sil", $"'{folder.Name}' ana klasörünü silmek istiyor musunuz? İçindeki tüm alt veriler kalıcı olarak silinir!"))
+                {
+                    var allIds = GetAllDescendantFolderIds(folder.Id); allIds.Add(folder.Id);
+                    _data.AllRecords.RemoveAll(x => x.FolderId != null && allIds.Contains(x.FolderId));
+                    _data.Folders.RemoveAll(f => allIds.Contains(f.Id));
+                    if (_currentFolderId != null && allIds.Contains(_currentFolderId)) _currentFolderId = null;
+                    RecordStorage.Save(_data); BuildRootFolders(); RefreshExplorer();
+                }
+            }
+        }
+
+        private void ContextMakeRoot_Click(object sender, RoutedEventArgs e)
+        {
+            if ((sender as FrameworkElement)?.DataContext is FolderModel folder) { folder.ParentFolderId = null; RecordStorage.Save(_data); BuildRootFolders(); RefreshExplorer(); }
+        }
+
+        private void ContextDeleteFolder_Click(object sender, RoutedEventArgs e)
+        {
+            if ((sender as FrameworkElement)?.DataContext is FolderModel folder)
+            {
+                if (ShowDarkConfirmDialog("Klasörü Sil", $"'{folder.Name}' klasörünü silmek istiyor musunuz? İçindeki tüm alt veriler kalıcı olarak silinir!"))
+                {
+                    var allIds = GetAllDescendantFolderIds(folder.Id); allIds.Add(folder.Id);
+                    _data.AllRecords.RemoveAll(x => x.FolderId != null && allIds.Contains(x.FolderId));
+                    _data.Folders.RemoveAll(f => allIds.Contains(f.Id));
+                    RecordStorage.Save(_data); BuildRootFolders(); RefreshExplorer();
+                }
+            }
+        }
+
+        private void GlobalAddRecord_Click(object sender, RoutedEventArgs e)
+        {
+            var win = new AddRecordWindow(_currentFolderId) { Owner = this };
+            if (win.ShowDialog() == true && win.Result != null) ProcessNewRecordWindowResult(win.Result);
+        }
+
+        private void ProcessNewRecordWindowResult(DocumentRecord result)
+        {
+            if (string.IsNullOrWhiteSpace(result.FilePath))
+            {
+                string finalName = result.Name;
+                int counter = 1;
+                while (_data.Folders.Any(f => f.ParentFolderId == _currentFolderId && f.Name.Equals(finalName, StringComparison.OrdinalIgnoreCase))) { finalName = $"{result.Name} ({counter})"; counter++; }
+                if (finalName != result.Name) ShowDarkInfoDialog("Kayıt Otomatik Düzenlendi", $"Aynı isimde bir klasör bulunduğu için '{finalName}' şeklinde isimlendirildi.");
+                _data.Folders.Add(new FolderModel { Name = finalName, ParentFolderId = _currentFolderId });
+            }
+            else
+            {
+                string finalName = GetUniqueRecordName(result.Name, _currentFolderId);
+                if (finalName != result.Name) { result.Name = finalName; ShowDarkInfoDialog("Kayıt Otomatik Düzenlendi", $"Mevcut bir isim olduğu için kayıt '{finalName}' şeklinde isimlendirildi."); }
+                result.FolderId = _currentFolderId; result.AddedDate = DateTime.Now; _data.AllRecords.Add(result);
+            }
+            RecordStorage.Save(_data); RefreshExplorer();
+        }
+
+        private void ContextDelete_Click(object sender, RoutedEventArgs e)
+        {
+            if ((sender as FrameworkElement)?.DataContext is DocumentRecord record)
+            {
+                if (ShowDarkConfirmDialog("Kaydı Sil", $"'{record.Name}' kaydını silmek istediğinize emin misiniz?")) { _data.AllRecords.Remove(record); RecordStorage.Save(_data); RefreshExplorer(); }
+            }
+        }
+
+        private void ContextChangePath_Click(object sender, RoutedEventArgs e)
+        {
+            if ((sender as FrameworkElement)?.DataContext is DocumentRecord record)
+            {
+                var win = new AddRecordWindow(record) { Owner = this };
+                if (win.ShowDialog() == true) { RecordStorage.Save(_data); RefreshExplorer(); }
+            }
+        }
+
+        private void ViewToggle_Click(object sender, RoutedEventArgs e)
+        {
+            if (RecordList.Tag.ToString() == "List") { RecordList.Tag = "Grid"; ViewToggleBtn.Content = "𝄘"; ViewToggleBtn.ToolTip = "Liste Görünümüne Geç"; }
+            else { RecordList.Tag = "List"; ViewToggleBtn.Content = "⊞"; ViewToggleBtn.ToolTip = "Izgara Görünümüne Geç"; }
+            RefreshExplorer();
+        }
+
+        private void ToggleTheme_Click(object sender, RoutedEventArgs e)
+        {
+            _isDarkTheme = !_isDarkTheme; ThemeService.ApplyDarkTitleBar(_isDarkTheme, this); ThemeService.ApplyThemeColors(_isDarkTheme, this); SaveHafizaSettings();
+        }
+
+        private void Window_DragOver(object sender, DragEventArgs e) { if (e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effects = DragDropEffects.Copy; e.Handled = true; }
+        private void Window_Drop(object sender, DragEventArgs e) { }
+
+        private void FolderCard_MouseUp(object sender, MouseButtonEventArgs e)
+        {
+            if ((sender as FrameworkElement)?.DataContext is FolderModel folder) { _currentFolderId = folder.Id; RootFolderList.SelectedItem = null; _data.LastFolderId = _currentFolderId; RecordStorage.Save(_data); RefreshExplorer(); e.Handled = true; }
+        }
+
+        private void ContextOpenFolder_Click(object sender, RoutedEventArgs e)
+        {
+            if ((sender as FrameworkElement)?.DataContext is FolderModel folder) { _currentFolderId = folder.Id; RootFolderList.SelectedItem = null; _data.LastFolderId = _currentFolderId; RecordStorage.Save(_data); RefreshExplorer(); }
         }
 
         private void BackBtn_Click(object sender, RoutedEventArgs e)
         {
             if (_currentFolderId == null) return;
             var currentFolder = _data.Folders.Find(x => x.Id == _currentFolderId);
-            if (currentFolder != null) { _currentFolderId = currentFolder.ParentFolderId; RefreshExplorer(); }
+            _currentFolderId = currentFolder?.ParentFolderId;
+            RootFolderList.SelectedItem = null;
+            if (_currentFolderId == null) BuildRootFolders();
+            _data.LastFolderId = _currentFolderId; RecordStorage.Save(_data); RefreshExplorer();
         }
 
-        private void AddFolder_Click(object sender, RoutedEventArgs e)
+        private void RecordCard_MouseUp(object sender, MouseButtonEventArgs e)
         {
-            var inputWin = new NameInputDialog();
-            if (inputWin.ShowDialog() == true && !string.IsNullOrWhiteSpace(inputWin.InputText))
-            {
-                var newFolder = new FolderModel { Name = inputWin.InputText, ParentFolderId = _currentFolderId };
-                _data.Folders.Add(newFolder);
-                RecordStorage.Save(_data);
-                BuildFolderTree();
-                _currentFolderId = newFolder.Id;
-                RefreshExplorer();
-            }
-        }
-
-        // seçilen klasör silinip içerisindeki dosyalar kök dizine alındı
-        private void DeleteFolder_Click(object sender, RoutedEventArgs e)
-        {
-            if (_currentFolderId == null) return;
-            var currentFolder = _data.Folders.Find(x => x.Id == _currentFolderId);
-            if (currentFolder == null) return;
-
-            if (ShowDarkConfirmDialog("Klasörü Sil", $"'{currentFolder.Name}' klasörünü silmek istiyor musunuz?\n\nİçindeki kayıtlar silinmez, ana dizine taşınır."))
-            {
-                var allIds = GetAllDescendantFolderIds(_currentFolderId);
-                foreach (var rec in _data.AllRecords.Where(x => x.FolderId != null && allIds.Contains(x.FolderId))) rec.FolderId = null;
-
-                _data.Folders.RemoveAll(f => allIds.Contains(f.Id));
-                RecordStorage.Save(_data);
-                _currentFolderId = currentFolder.ParentFolderId;
-                BuildFolderTree();
-                RefreshExplorer();
-            }
-        }
-
-        private void GlobalAddRecord_Click(object sender, RoutedEventArgs e)
-        {
-            var win = new AddRecordWindow();
-            if (win.ShowDialog() == true && win.Result != null)
-            {
-                win.Result.FolderId = _currentFolderId;
-                win.Result.AddedDate = DateTime.Now;
-                _data.AllRecords.Add(win.Result);
-                RecordStorage.Save(_data);
-                RefreshExplorer();
-            }
-        }
-
-        private void ContextDelete_Click(object sender, RoutedEventArgs e)
-        {
-            var record = (sender as FrameworkElement)?.DataContext as DocumentRecord;
-            if (record != null)
-            {
-                if (ShowDarkConfirmDialog("Kaydı Sil", $"'{record.Name}' kaydını silmek istediğinize emin misiniz?"))
-                {
-                    _data.AllRecords.Remove(record);
-                    RecordStorage.Save(_data);
-                    RefreshExplorer();
-                }
-            }
-        }
-
-        private void ViewList_Click(object sender, RoutedEventArgs e) { RecordList.Tag = "List"; RefreshExplorer(); }
-        private void ViewGrid_Click(object sender, RoutedEventArgs e) { RecordList.Tag = "Grid"; RefreshExplorer(); }
-
-        // tema değiştirilip renk paleti uygulandı
-        private void ToggleTheme_Click(object sender, RoutedEventArgs e)
-        {
-            _isDarkTheme = !_isDarkTheme;
-            ApplyDarkTitleBar();
-
-            if (_isDarkTheme)
-            {
-                Application.Current.Resources["BgBrush"] = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#11111B"));
-                Application.Current.Resources["PanelBgBrush"] = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#1E1E2E"));
-                Application.Current.Resources["CardBgBrush"] = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#181825"));
-                Application.Current.Resources["TextBrush"] = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#CDD6F4"));
-                Application.Current.Resources["SubTextBrush"] = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#A6ADC8"));
-                Application.Current.Resources["BorderBrush"] = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#313244"));
-            }
-            else
-            {
-                Application.Current.Resources["BgBrush"] = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#F2F2F7"));
-                Application.Current.Resources["PanelBgBrush"] = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#FFFFFF"));
-                Application.Current.Resources["CardBgBrush"] = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#F9F9F9"));
-                Application.Current.Resources["TextBrush"] = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#1C1C1E"));
-                Application.Current.Resources["SubTextBrush"] = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#636366"));
-                Application.Current.Resources["BorderBrush"] = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#D1D1D6"));
-            }
-        }
-
-        private void Window_DragOver(object sender, DragEventArgs e) { if (e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effects = DragDropEffects.Copy; e.Handled = true; }
-
-        // sürüklenen dosyalar listeye dahil edildi
-        private void Window_Drop(object sender, DragEventArgs e)
-        {
-            if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
-            string[] paths = (string[])e.Data.GetData(DataFormats.FileDrop);
-            string[] allowedExtensions = { ".pdf", ".docx", ".doc", ".pptx", ".ppt" };
-
-            bool dataChanged = false;
-
-            foreach (string path in paths)
-            {
-                if (Directory.Exists(path))
-                {
-                    var newFolder = new FolderModel { Name = Path.GetFileName(path), ParentFolderId = _currentFolderId };
-                    _data.Folders.Add(newFolder);
-                    foreach (string file in Directory.GetFiles(path, "*.*", SearchOption.AllDirectories))
-                    {
-                        string ext2 = Path.GetExtension(file).ToLower();
-                        string fileName = Path.GetFileName(file);
-
-                        if (fileName.StartsWith("~$")) continue;
-
-                        if (Array.Exists(allowedExtensions, x => x == ext2))
-                        {
-                            _data.AllRecords.Add(new DocumentRecord { Name = Path.GetFileNameWithoutExtension(file), FilePath = file, PageNumber = 1, FolderId = newFolder.Id, AddedDate = DateTime.Now });
-                            dataChanged = true;
-                        }
-                    }
-                    _currentFolderId = newFolder.Id;
-                }
-                else if (File.Exists(path))
-                {
-                    if (Path.GetFileName(path).StartsWith("~$")) continue;
-
-                    var win = new AddRecordWindow(path);
-                    if (win.ShowDialog() == true && win.Result != null)
-                    {
-                        win.Result.FolderId = _currentFolderId;
-                        win.Result.AddedDate = DateTime.Now;
-                        _data.AllRecords.Add(win.Result);
-                        dataChanged = true;
-                    }
-                }
-            }
-
-            if (dataChanged)
-            {
-                RecordStorage.Save(_data);
-                BuildFolderTree();
-                RefreshExplorer();
-            }
-        }
-
-        private void RecordCard_MouseDown(object sender, MouseButtonEventArgs e)
-        {
-            if (e.ClickCount == 2)
-            {
-                var record = (sender as FrameworkElement)?.DataContext as DocumentRecord;
-                if (record != null) OpenRecord(record);
-            }
+            if ((sender as FrameworkElement)?.DataContext is DocumentRecord record) { OpenRecordWithService(record); e.Handled = true; }
         }
 
         private void ContextOpen_Click(object sender, RoutedEventArgs e)
         {
-            var record = (sender as FrameworkElement)?.DataContext as DocumentRecord;
-            if (record != null) OpenRecord(record);
+            if ((sender as FrameworkElement)?.DataContext is DocumentRecord record) OpenRecordWithService(record);
         }
 
-        // dosya uzantısına göre hedef uygulamada açıldı
-        private void OpenRecord(DocumentRecord record)
+        private void OpenRecordWithService(DocumentRecord record)
         {
-            if (!File.Exists(record.FilePath))
-            {
-                MessageBox.Show("Dosya bulunamadı:\n" + record.FilePath, "Hata", MessageBoxButton.OK, MessageBoxImage.Warning);
-                return;
-            }
-
-            string ext = Path.GetExtension(record.FilePath).ToLower();
-            try
-            {
-                switch (ext)
-                {
-                    case ".pdf": OpenPdf(record.FilePath, record.PageNumber); break;
-                    case ".docx":
-                    case ".doc": OpenDocx(record.FilePath, record.PageNumber); break;
-                    case ".pptx":
-                    case ".ppt": OpenPptx(record.FilePath, record.PageNumber); break;
-                    default: Process.Start(new ProcessStartInfo { FileName = record.FilePath, UseShellExecute = true }); break;
-                }
-            }
-            catch (Exception ex) { MessageBox.Show("Hata oluştu:\n" + ex.Message, "Hata", MessageBoxButton.OK, MessageBoxImage.Error); }
+            // İşi tamamen Servis Katmanına (Business Logic) devrettik!
+            DocumentOpenerService.OpenRecord(record, UpdateFileStatuses);
+            RecordStorage.Save(_data); // Açılma tarihini (LastOpenedDate) kaydet
         }
 
-        // pdf dosyası belirtilen sayfada açıldı
-        private async void OpenPdf(string filePath, int page)
+        private void ContextOpenWith_Click(object sender, RoutedEventArgs e)
         {
-            string acrobat = FindExe(new[] { @"C:\Program Files\Adobe\Acrobat DC\Acrobat\Acrobat.exe", @"C:\Program Files (x86)\Adobe\Acrobat Reader DC\Reader\AcroRd32.exe", @"C:\Program Files\Adobe\Acrobat Reader DC\Reader\AcroRd32.exe" });
-            if (!string.IsNullOrEmpty(acrobat))
+            if ((sender as FrameworkElement)?.DataContext is DocumentRecord record && File.Exists(record.FilePath))
             {
-                Process.Start(new ProcessStartInfo { FileName = acrobat, Arguments = $"/A \"page={page}\" \"{filePath}\"", UseShellExecute = false });
-                await Task.Delay(800);
-                string fileName = Path.GetFileName(filePath);
-                string fileNameWithoutExt = Path.GetFileNameWithoutExtension(filePath);
-                Process[] processes = Process.GetProcesses().Where(p => p.ProcessName.IndexOf("acrobat", StringComparison.OrdinalIgnoreCase) >= 0 || p.ProcessName.IndexOf("acrord32", StringComparison.OrdinalIgnoreCase) >= 0).ToArray();
-                Process openAcrobat = null;
-
-                foreach (var p in processes)
-                {
-                    if (!string.IsNullOrEmpty(p.MainWindowTitle) && (p.MainWindowTitle.IndexOf(fileName, StringComparison.OrdinalIgnoreCase) >= 0 || p.MainWindowTitle.IndexOf(fileNameWithoutExt, StringComparison.OrdinalIgnoreCase) >= 0))
-                    { openAcrobat = p; break; }
-                }
-
-                if (openAcrobat != null)
-                {
-                    ShowWindow(openAcrobat.MainWindowHandle, 9); SetForegroundWindow(openAcrobat.MainWindowHandle);
-                    await Task.Delay(100); System.Windows.Forms.SendKeys.SendWait("^+n");
-                    await Task.Delay(100); System.Windows.Forms.SendKeys.SendWait(page.ToString());
-                    await Task.Delay(50); System.Windows.Forms.SendKeys.SendWait("{ENTER}");
-                }
-            }
-            else
-            {
-                Process.Start(new ProcessStartInfo { FileName = $"{new Uri(filePath).AbsoluteUri}#page={page}", UseShellExecute = true });
+                try { Process.Start(new ProcessStartInfo("rundll32.exe") { Arguments = $"shell32.dll,OpenAs_RunDLL {record.FilePath}", UseShellExecute = true }); } catch { }
             }
         }
 
-        // word belgesi belirtilen sayfaya kaydırıldı
-        private void OpenDocx(string filePath, int page)
+        private void ContextOpenLocation_Click(object sender, RoutedEventArgs e)
         {
-            if (_wordApp == null || !IsWordAlive()) _wordApp = new Word.Application { Visible = true, ScreenUpdating = true };
-            Word.Document doc = null;
-            string normalizedPath = Path.GetFullPath(filePath).ToLowerInvariant();
-            foreach (Word.Document openDoc in _wordApp.Documents) if (Path.GetFullPath(openDoc.FullName).ToLowerInvariant() == normalizedPath) { doc = openDoc; break; }
-            if (doc == null) doc = _wordApp.Documents.Open(filePath);
-
-            doc.Activate();
-            _wordApp.ActiveWindow.View.Type = Word.WdViewType.wdPrintView;
-            try { _wordApp.ActiveWindow.ActivePane.VerticalPercentScrolled = 100; } catch { }
-            var range = doc.GoTo(Word.WdGoToItem.wdGoToPage, Word.WdGoToDirection.wdGoToAbsolute, page);
-            object collapseStart = Word.WdCollapseDirection.wdCollapseStart;
-            range.Collapse(ref collapseStart);
-            range.Select();
-            _wordApp.ActiveWindow.ScrollIntoView(range, Start: true);
-            _wordApp.Activate();
+            if ((sender as FrameworkElement)?.DataContext is DocumentRecord record)
+            {
+                string fullPath = Path.GetFullPath(record.FilePath);
+                if (File.Exists(fullPath)) Process.Start(new ProcessStartInfo { FileName = "explorer.exe", Arguments = $"/select,\"{fullPath}\"", UseShellExecute = true });
+                else MessageBox.Show("Dosya bulunamadı veya taşınmış:\n" + fullPath, "Hata", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
         }
-
-        private bool IsWordAlive() { try { var _ = _wordApp.Version; return true; } catch { _wordApp = null; return false; } }
-
-        // powerpoint sunumu belirtilen slaytta başlatıldı
-        private void OpenPptx(string filePath, int slide)
-        {
-            if (slide <= 1) { Process.Start(new ProcessStartInfo { FileName = filePath, UseShellExecute = true }); return; }
-            string vbsPath = Path.Combine(Path.GetTempPath(), "goto_slide.vbs");
-            string vbsContent = "Dim ppApp\r\nDim ppPres\r\nSet ppApp = CreateObject(\"PowerPoint.Application\")\r\nppApp.Visible = True\r\nSet ppPres = ppApp.Presentations.Open(\"" + filePath.Replace("\\", "\\\\") + "\")\r\nppApp.ActiveWindow.View.GotoSlide " + slide + "\r\nSet ppPres = Nothing\r\nSet ppApp = Nothing\r\n";
-            File.WriteAllText(vbsPath, vbsContent);
-            Process.Start(new ProcessStartInfo { FileName = "wscript.exe", Arguments = $"\"{vbsPath}\"", UseShellExecute = false, CreateNoWindow = true });
-        }
-        private string FindExe(string[] candidates) { foreach (var p in candidates) if (File.Exists(p)) return p; return null; }
     }
 }
